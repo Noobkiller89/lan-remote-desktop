@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="es"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Escritorio Local</title>
+<style>
+  :root{--bg:#111;--fg:#eee;--bar:#222;--btn:#333;--acc:#4a8cff}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif;overflow:hidden}
+  #login{display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;height:100%;padding:16px}
+  #login input{font-size:28px;width:160px;text-align:center;padding:8px;border-radius:8px;border:1px solid #555;background:#000;color:#fff;letter-spacing:6px}
+  button{background:var(--btn);color:var(--fg);border:0;border-radius:6px;padding:8px 10px;font-size:14px;flex:0 0 auto}
+  button.on{background:var(--acc)}
+  #app{display:none;flex-direction:column;height:100%}
+  #zona{flex:1;position:relative;overflow:hidden;touch-action:none;display:flex;align-items:center;justify-content:center}
+  #pantalla{max-width:100%;max-height:100%;user-select:none;-webkit-user-drag:none;pointer-events:none}
+  #barra{display:flex;gap:6px;padding:6px;background:var(--bar);overflow-x:auto}
+  #teclado{position:absolute;left:-9999px;opacity:0}
+  #msg{color:#f66;min-height:1em}
+  #panel{display:none;position:absolute;left:8px;right:8px;bottom:56px;background:#1c1c1c;border:1px solid #444;border-radius:10px;padding:10px;gap:8px;flex-direction:column;z-index:5;max-width:520px;margin:auto}
+  #panel textarea{width:100%;height:120px;background:#000;color:#fff;border:1px solid #555;border-radius:6px;font:14px monospace;padding:6px}
+  #panel .fila{display:flex;gap:6px;flex-wrap:wrap}
+  #toast{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:#2a5;color:#fff;padding:6px 12px;border-radius:16px;font-size:13px;opacity:0;transition:opacity .3s;pointer-events:none;z-index:6;max-width:90%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style></head>
+<body>
+<div id="login">
+  <div>Escritorio Local</div>
+  <input id="pin" inputmode="numeric" maxlength="8" placeholder="PIN" autofocus>
+  <button id="entrar">Entrar</button>
+  <div id="msg"></div>
+</div>
+<div id="app">
+  <div id="zona"><img id="pantalla" alt=""></div>
+  <div id="barra">
+    <button id="bModo" title="Tactil directo / touchpad">Directo</button>
+    <button id="bTec">⌨</button>
+    <button data-k="esc">Esc</button>
+    <button data-k="enter">Enter</button>
+    <button data-k="backspace">⌫</button>
+    <button data-k="tab">Tab</button>
+    <button data-k="win">Win</button>
+    <button data-k="alt,tab">Alt+Tab</button>
+    <button data-k="alt,f4">Alt+F4</button>
+    <button data-k="left">←</button><button data-k="up">↑</button>
+    <button data-k="down">↓</button><button data-k="right">→</button>
+    <button id="bClip">📋</button>
+    <button id="bCopiar" title="Copia en la PC y lo trae aquí">Ctrl+C</button><button data-k="ctrl,v">Ctrl+V</button>
+    <button data-k="voldown">Vol−</button><button data-k="volup">Vol+</button>
+    <button id="bFull">⛶</button>
+  </div>
+  <input id="teclado" autocomplete="off" autocapitalize="off" autocorrect="off">
+  <div id="panel">
+    <div>Portapapeles</div>
+    <textarea id="clipTxt" placeholder="Pega aquí para mandarlo a la PC, o trae lo que copió la PC"></textarea>
+    <div class="fila">
+      <button id="cTraer">⬇ Traer de la PC</button>
+      <button id="cCopiar">Copiar aquí</button>
+      <button id="cEnviar">⬆ Enviar a la PC</button>
+      <button id="cPegar">⬆ Enviar y pegar</button>
+      <button id="cCerrar">Cerrar</button>
+    </div>
+  </div>
+  <div id="toast"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let K = '';
+try { K = localStorage.getItem('el_pin') || ''; } catch(e){}
+
+async function entrar(pin){
+  const r = await fetch('/check?k='+encodeURIComponent(pin)).catch(()=>null);
+  if(!r || !r.ok){ $('msg').textContent = 'PIN incorrecto'; return; }
+  K = pin; try{ localStorage.setItem('el_pin', pin); }catch(e){}
+  $('login').style.display='none'; $('app').style.display='flex';
+  $('pantalla').src = '/stream?k='+encodeURIComponent(K)+'&t='+Date.now();
+}
+$('entrar').onclick = () => entrar($('pin').value.trim());
+$('pin').onkeydown = e => { if(e.key==='Enter') entrar($('pin').value.trim()); };
+if(K) entrar(K);
+
+// reconectar video si se corta
+$('pantalla').onerror = () => setTimeout(()=>{ $('pantalla').src='/stream?k='+encodeURIComponent(K)+'&t='+Date.now(); }, 1000);
+
+// ---------- envio de eventos (en lotes, sin solaparse)
+let cola = [], enviando = false;
+function ev(e){
+  // fusionar movimientos consecutivos
+  if(e.t==='move' && cola.length && cola[cola.length-1].t==='move') cola[cola.length-1]=e; else cola.push(e);
+  flush();
+}
+async function flush(){
+  if(enviando || !cola.length) return;
+  enviando = true; const lote = cola; cola = [];
+  try{ await fetch('/input?k='+encodeURIComponent(K), {method:'POST', body:JSON.stringify(lote)}); }catch(e){}
+  enviando = false; if(cola.length) flush();
+}
+
+// ---------- coordenadas sobre la imagen
+const img = $('pantalla'), zona = $('zona');
+function norm(cx, cy){
+  const r = img.getBoundingClientRect();
+  return {x:(cx-r.left)/r.width, y:(cy-r.top)/r.height};
+}
+
+// ---------- tactil / raton
+let modoPad = false;           // false = toque directo, true = touchpad
+let pos = {x:.5, y:.5};        // posicion del cursor en modo touchpad
+const SENS = 1.6;
+let toques = new Map(), inicio = null, movido = false, largoT = null, arrastrando = false, scrollY = null;
+
+$('bModo').onclick = () => { modoPad = !modoPad; $('bModo').textContent = modoPad ? 'Touchpad' : 'Directo'; $('bModo').classList.toggle('on', modoPad); };
+
+zona.addEventListener('pointerdown', e => {
+  zona.setPointerCapture(e.pointerId);
+  toques.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  if(e.pointerType==='mouse'){ const p=norm(e.clientX,e.clientY); ev({t:'move',...p}); ev({t:'down',b:['left','middle','right'][e.button]||'left'}); return; }
+  if(toques.size===2){ clearTimeout(largoT); scrollY = (e.clientY + [...toques.values()][0].y)/2; return; }
+  inicio = {x:e.clientX, y:e.clientY, t:Date.now()}; movido = false; arrastrando = false;
+  if(!modoPad){ const p=norm(e.clientX,e.clientY); ev({t:'move',...p}); }
+  // mantener pulsado: clic derecho (si no se mueve)
+  largoT = setTimeout(()=>{ if(!movido){ ev({t:'down',b:'right'}); ev({t:'up',b:'right'}); inicio=null; navigator.vibrate&&navigator.vibrate(30);} }, 550);
+});
+
+zona.addEventListener('pointermove', e => {
+  if(e.pointerType==='mouse'){ ev({t:'move',...norm(e.clientX,e.clientY)}); return; }
+  const prev = toques.get(e.pointerId); if(!prev) return;
+  toques.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  if(toques.size===2){ // dos dedos = rueda
+    const vals=[...toques.values()], y=(vals[0].y+vals[1].y)/2, d=y-scrollY;
+    if(Math.abs(d)>25){ ev({t:'wheel', d: d>0?1:-1}); scrollY=y; }
+    return;
+  }
+  if(!inicio) return;
+  if(Math.hypot(e.clientX-inicio.x, e.clientY-inicio.y) > 10){ movido = true; clearTimeout(largoT); }
+  if(!movido) return;
+  if(modoPad){
+    const r = img.getBoundingClientRect();
+    pos.x = Math.min(1,Math.max(0, pos.x + (e.clientX-prev.x)/r.width*SENS));
+    pos.y = Math.min(1,Math.max(0, pos.y + (e.clientY-prev.y)/r.height*SENS));
+    ev({t:'move',...pos});
+  } else {
+    if(!arrastrando){ ev({t:'down',b:'left'}); arrastrando = true; } // arrastrar en modo directo
+    ev({t:'move',...norm(e.clientX,e.clientY)});
+  }
+});
+
+function fin(e){
+  if(e.pointerType==='mouse'){ ev({t:'up',b:['left','middle','right'][e.button]||'left'}); return; }
+  toques.delete(e.pointerId); clearTimeout(largoT);
+  if(arrastrando){ ev({t:'up',b:'left'}); arrastrando=false; }
+  else if(inicio && !movido && toques.size===0 && Date.now()-inicio.t < 500){ ev({t:'down',b:'left'}); ev({t:'up',b:'left'}); }
+  if(toques.size===0) inicio = null;
+}
+zona.addEventListener('pointerup', fin);
+zona.addEventListener('pointercancel', fin);
+zona.addEventListener('wheel', e => { e.preventDefault(); ev({t:'wheel', d: e.deltaY>0?-1:1}); }, {passive:false});
+zona.addEventListener('contextmenu', e => e.preventDefault());
+
+// ---------- teclado
+const tec = $('teclado');
+$('bTec').onclick = () => { tec.value=''; tec.focus(); };
+tec.addEventListener('input', e => {
+  if(e.inputType==='deleteContentBackward'){ ev({t:'keys',k:['backspace']}); }
+  else if(e.data){ ev({t:'text', s:e.data}); }
+  tec.value = ' '; // mantener algo para que Backspace dispare evento
+});
+tec.addEventListener('keydown', e => {
+  const m = {Enter:'enter',Escape:'esc',Tab:'tab',ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down'};
+  if(m[e.key]){ e.preventDefault(); ev({t:'keys',k:[m[e.key]]}); }
+  else if(e.key==='Backspace' && tec.value.length<=1){ e.preventDefault(); ev({t:'keys',k:['backspace']}); }
+});
+document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => ev({t:'keys', k:b.dataset.k.split(',')}));
+$('bFull').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(()=>{}); };
+// teclado fisico (desde otro PC)
+document.addEventListener('keydown', e => {
+  if(document.activeElement===tec || $('app').style.display!=='flex') return;
+  if(e.key.length===1 && !e.ctrlKey && !e.altKey && !e.metaKey){ ev({t:'text',s:e.key}); e.preventDefault(); return; }
+  const m = {Enter:'enter',Escape:'esc',Backspace:'backspace',Tab:'tab',Delete:'delete',ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down',Home:'home',End:'end',PageUp:'pageup',PageDown:'pagedown'};
+  const k = m[e.key] || (e.key.length===1 ? e.key.toLowerCase() : null);
+  if(!k) return;
+  if((e.ctrlKey||e.metaKey) && !e.altKey && k==='v') return;              // deja que salte el evento paste
+  if((e.ctrlKey||e.metaKey) && !e.altKey && k==='c'){ e.preventDefault(); copiarDePC(); return; }
+  const ks = []; if(e.ctrlKey) ks.push('ctrl'); if(e.altKey) ks.push('alt'); if(e.shiftKey && m[e.key]) ks.push('shift');
+  ks.push(k); e.preventDefault(); ev({t:'keys',k:ks});
+});
+
+// ---------- portapapeles en ambos sentidos
+let clipSeq = null, clipPendiente = null, ultimoEnviado = null;
+const q = () => '?k='+encodeURIComponent(K);
+function toast(t){ const el=$('toast'); el.textContent=t; el.style.opacity=1; clearTimeout(toast.t); toast.t=setTimeout(()=>el.style.opacity=0, 2200); }
+
+// escribir en el portapapeles de ESTE equipo (http no deja navigator.clipboard: usar execCommand)
+function copiarLocal(t){
+  if(window.isSecureContext && navigator.clipboard){ navigator.clipboard.writeText(t).catch(()=>{}); return true; }
+  const ant = document.activeElement, ta = document.createElement('textarea');
+  ta.value = t; ta.setAttribute('readonly',''); ta.style.cssText='position:fixed;left:-9999px;top:0';
+  document.body.appendChild(ta); ta.select();
+  let ok = false; try{ ok = document.execCommand('copy'); }catch(e){}
+  ta.remove(); if(ant && ant.focus && ant!==document.body) ant.focus({preventScroll:true});
+  return ok;
+}
+async function leerPC(){
+  const r = await fetch('/clip'+q()).then(r=>r.json()).catch(()=>null);
+  if(r){ clipSeq = r.seq; } return r;
+}
+async function enviarAPC(t, pegar){
+  if(!t) return;
+  ultimoEnviado = t;
+  const r = await fetch('/clip'+q(), {method:'POST', body:JSON.stringify({text:t, pegar:!!pegar})}).then(r=>r.json()).catch(()=>null);
+  if(r){ clipSeq = r.seq; toast(pegar ? '⬆ Pegado en la PC' : '⬆ Enviado al portapapeles de la PC'); }
+  else toast('No se pudo enviar');
+}
+function aplicarPendiente(){
+  if(clipPendiente===null) return;
+  const t = clipPendiente; clipPendiente = null;
+  if(copiarLocal(t)) toast('⬇ Copiado aquí: '+t.slice(0,60));
+}
+// Ctrl+C: copia en la PC, espera el cambio y lo copia aquí (dentro de la activación del gesto)
+async function copiarDePC(){
+  const antes = clipSeq;
+  ev({t:'keys',k:['ctrl','c']});
+  for(let i=0;i<20;i++){
+    await new Promise(r=>setTimeout(r,100));
+    const s = await fetch('/clip'+q()+'&solo=seq').then(r=>r.json()).catch(()=>null);
+    if(s && s.seq!==antes){
+      const r = await leerPC();
+      if(r && r.text){ clipPendiente = null; if(copiarLocal(r.text)) toast('⬇ Copiado aquí: '+r.text.slice(0,60)); else { clipPendiente=r.text; } }
+      return;
+    }
+  }
+  toast('La PC no copió nada');
+}
+$('bCopiar').onclick = copiarDePC;
+
+// sondeo: si la PC copia algo por su cuenta (clic derecho > copiar), se copia aquí al siguiente toque
+setInterval(async () => {
+  if(!K || $('app').style.display!=='flex') return;
+  const s = await fetch('/clip'+q()+'&solo=seq').then(r=>r.json()).catch(()=>null);
+  if(!s) return;
+  if(clipSeq===null){ clipSeq = s.seq; return; }
+  if(s.seq===clipSeq) return;
+  const r = await leerPC();
+  if(r && r.text && r.text!==ultimoEnviado){ clipPendiente = r.text; $('clipTxt').value = r.text; toast('📋 La PC copió texto: toca para traerlo'); }
+}, 1000);
+addEventListener('pointerdown', aplicarPendiente, true);
+addEventListener('keydown', aplicarPendiente, true);
+
+// pegar aquí (Ctrl+V del PC remoto o "Pegar" del teclado del telefono) -> portapapeles de la PC + Ctrl+V
+document.addEventListener('paste', e => {
+  if(document.activeElement===$('clipTxt')) return; // en el panel se pega normal
+  const t = (e.clipboardData||window.clipboardData).getData('text');
+  e.preventDefault();
+  if(t) enviarAPC(t, true);
+});
+
+// panel
+$('bClip').onclick = () => { const p=$('panel'); p.style.display = p.style.display==='flex' ? 'none' : 'flex'; };
+$('cCerrar').onclick = () => $('panel').style.display='none';
+$('cTraer').onclick = async () => { const r = await leerPC(); if(r){ $('clipTxt').value = r.text||''; toast('⬇ Texto de la PC'); } };
+$('cCopiar').onclick = () => { const t=$('clipTxt').value; clipPendiente=null; if(t && copiarLocal(t)) toast('Copiado aquí'); };
+$('cEnviar').onclick = () => enviarAPC($('clipTxt').value, false);
+$('cPegar').onclick = () => enviarAPC($('clipTxt').value, true);
+</script>
+</body></html>
